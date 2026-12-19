@@ -13,6 +13,7 @@ import { dndSuppressionService } from '../services/cti/dnd-suppression.service.j
 import { dpdpPrivacyService } from '../services/cti/dpdp-privacy.service.js';
 import { campaignDialerService } from '../services/cti/campaign-dialer.service.js';
 import { ivrRoutingService } from '../services/cti/ivr-routing.service.js';
+import { recordingStorageService } from '../services/cti/recording-storage.service.js';
 
 const router = Router();
 
@@ -466,14 +467,18 @@ router.get('/recordings/:callId/audio', requireStaffOrDoctorAuth, async (req: Re
     });
   }
 
-  const safeId = callId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const recordingsDir = path.resolve(process.cwd(), 'data', 'cti_recordings');
-  for (const ext of ['mp3', 'wav', 'ogg']) {
-    const localCandidate = path.join(recordingsDir, `${safeId}.${ext}`);
-    if (fs.existsSync(localCandidate)) {
-      res.setHeader('Content-Type', ext === 'mp3' ? 'audio/mpeg' : `audio/${ext}`);
-      return res.sendFile(localCandidate);
-    }
+  const localHit = recordingStorageService.findLocalRecording(callId);
+  if (localHit) {
+    res.setHeader('Content-Type', localHit.contentType);
+    return res.sendFile(localHit.filePath);
+  }
+
+  const signed = await recordingStorageService.getSignedUrl(
+    recordingStorageService.buildObjectPath(tenantId, callId, 'mp3'),
+    3600
+  );
+  if (signed) {
+    return res.redirect(302, signed);
   }
 
   if (log.recordingUrl && /^https?:\/\//i.test(log.recordingUrl)) {
@@ -663,12 +668,46 @@ router.post('/campaigns/:id/tick', requireStaffOrDoctorAuth, async (req: Request
 });
 
 /**
+ * POST /api/v1/cti/ws-ticket
+ * Issues a short-lived (60s) HMAC-SHA256 ticket bound to the authorized tenantId
+ * so browsers can authenticate to voice_engine /ws/cti without exposing DIAL247_INTERNAL_SECRET.
+ */
+router.post('/ws-ticket', requireStaffOrDoctorAuth, (req: Request, res: Response) => {
+  const tenantId = resolveTenantOrReject(req, res);
+  if (!tenantId) return;
+
+  const secret = (process.env.DIAL247_INTERNAL_SECRET || '').trim();
+  const expiresAt = Math.floor(Date.now() / 1000) + 60;
+  const payload = Buffer.from(JSON.stringify({ t: tenantId, e: expiresAt })).toString('base64url');
+  const sig = secret ? crypto.createHmac('sha256', secret).update(payload).digest('hex') : 'dev';
+  const ticket = `${payload}.${sig}`;
+
+  const wsBase = (process.env.VOICE_ENGINE_WS_URL || VOICE_ENGINE_URL.replace(/^http/i, 'ws')).replace(/\/$/, '');
+  const wsUrl = `${wsBase}/ws/cti?ticket=${encodeURIComponent(ticket)}&tenant_id=${encodeURIComponent(tenantId)}`;
+  res.json({ success: true, ticket, wsUrl, expiresAt, tenantId });
+});
+
+/**
  * IVR Menu & ACD Agent Queue Routes
  */
 router.get('/ivr', requireStaffOrDoctorAuth, (req: Request, res: Response) => {
   const tenantId = resolveTenantOrReject(req, res);
   if (!tenantId) return;
   res.json({ success: true, ivr: ivrRoutingService.getConfig(tenantId) });
+});
+
+router.get('/ivr/internal', requireStaffOrInternalSecret, (req: Request, res: Response) => {
+  const tenantId = String(req.query.tenant_id || getRequestClinicId() || '').trim();
+  if (!tenantId) return res.status(400).json({ success: false, message: 'tenant_id is required.' });
+  res.json({ success: true, ivr: ivrRoutingService.getConfig(tenantId) });
+});
+
+router.post('/ivr/resolve', requireStaffOrInternalSecret, (req: Request, res: Response) => {
+  const tenantId = String(req.body?.tenantId || getRequestClinicId() || '').trim();
+  const digit = String(req.body?.digit || '').trim();
+  if (!tenantId) return res.status(400).json({ success: false, message: 'tenantId is required.' });
+  const resolved = ivrRoutingService.resolveDtmf(tenantId, digit);
+  res.json({ success: true, ...resolved });
 });
 
 router.put('/ivr', requireStaffOrDoctorAuth, (req: Request, res: Response) => {

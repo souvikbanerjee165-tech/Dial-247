@@ -248,6 +248,10 @@ class CtiStoreService {
     return this.callLogs.filter((c) => c.tenantId === tenantId);
   }
 
+  public listKnownTenantIds(): string[] {
+    return Array.from(new Set(this.callLogs.all().map((c) => c.tenantId)));
+  }
+
   public async listCallLogs(tenantId: string, limit = 100): Promise<CtiCallLog[]> {
     const local = this.callLogs
       .filter((c) => c.tenantId === tenantId)

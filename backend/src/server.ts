@@ -4,6 +4,7 @@ import { geminiLiveAudioGateway } from './services/voice/gemini-live-audio.servi
 import { assertSingleInstanceWebhookRuntime } from './services/security/telnyx-webhook.service.js';
 import { PhiCryptoService } from './services/security/phi-crypto.service.js';
 import { SipCryptoService } from './services/security/sip-crypto.service.js';
+import { backgroundScheduler } from './services/cti/background-scheduler.service.js';
 
 try {
   assertSingleInstanceWebhookRuntime();
@@ -33,20 +34,21 @@ try {
 const app = createApp();
 
 const server = app.listen(config.port, '0.0.0.0', () => {
-  console.log(`🚀 EnamelSoft Dental AI Operating System API is running on http://localhost:${config.port}`);
-  console.log(`🧠 Primary AI Brain: Google Gemini Flash (${config.gemini.model})`);
-  console.log(`🩺 Health check available at: http://localhost:${config.port}/health`);
-  console.log(`🌍 Environment: ${config.nodeEnv} | WhatsApp Optional Mode: ${config.channels.whatsappEnabled ? 'ENABLED' : 'OPTIONAL (US SMS/Voice First)'}`);
+  console.log(`Dial247 India AI Cloud Telephony API running on http://localhost:${config.port}`);
+  console.log(`Primary AI Brain: Google Gemini (${config.gemini.model})`);
+  console.log(`Health check: http://localhost:${config.port}/health`);
+  console.log(`Environment: ${config.nodeEnv} | Region: IN (Asia/Kolkata, INR)`);
 
-  // Attach Gemini Live Native Audio WebSocket gateway
+  // Attach Gemini Live Native Audio WebSocket gateway & Dial247 background scheduler
   geminiLiveAudioGateway.attachToServer(server);
-  console.log(`🎙️ [Gemini Live Audio] Real-Time Bidi WebSocket attached at ws://localhost:${config.port}/api/v1/voice/live-ws`);
-  console.log(`📞 [Telnyx Live Stream] Gemini Native Audio Media Stream ready at ws://localhost:${config.port}/api/v1/voice/telnyx/stream`);
+  backgroundScheduler.start();
+  console.log(`Background scheduler started (campaign auto-ticker + DPDP retention sweep)`);
 });
 
 // Graceful shutdown handling for production deployments (Google Cloud / Docker / PM2)
 const shutdown = (signal: string) => {
-  console.log(`\n🛑 Received ${signal}. Starting graceful shutdown...`);
+  console.log(`\nReceived ${signal}. Starting graceful shutdown...`);
+  backgroundScheduler.stop();
   server.close(() => {
     console.log('✅ HTTP server closed. Process exiting cleanly.');
     process.exit(0);

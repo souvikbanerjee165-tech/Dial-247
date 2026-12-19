@@ -106,6 +106,8 @@
         msg.phone,
         ok ? `Dialing ${msg.phone} (${msg.res?.data?.call?.status || 'ringing'})` : `Error: ${msg.res?.data?.message || 'Auth required'}`
       );
+    } else if (msg?.type === 'DIAL247_INBOUND_POP') {
+      showDrawerStatus(msg.phone, `Incoming call from ${msg.phone} — AI receptionist connected.`);
     }
   });
 

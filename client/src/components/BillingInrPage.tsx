@@ -1,9 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, CreditCard, Receipt, Save } from 'lucide-react';
-import { dial247Api } from '../services/api';
+import { CheckCircle2, CreditCard, Printer, Receipt, Save } from 'lucide-react';
+import { dial247Api, getStaffApiKey, getTenantId } from '../services/api';
+
+function loadRazorpayCheckoutScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if ((window as any).Razorpay) return resolve(true);
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 export const BillingInrPage: React.FC = () => {
   const [plans, setPlans] = useState<Array<{ id: string; name: string; monthlyInr: number; includedMinutes: number; overagePerMinInr: number; features: string[] }>>([]);
+  const [razorpayKeyId, setRazorpayKeyId] = useState<string | null>(null);
   const [estimate, setEstimate] = useState<any>(null);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [legalName, setLegalName] = useState('');
@@ -14,7 +27,10 @@ export const BillingInrPage: React.FC = () => {
 
   const load = async () => {
     const [pRes, uRes] = await Promise.all([dial247Api.getIndiaPlans(), dial247Api.getIndiaBillingUsage()]);
-    if (pRes.ok && Array.isArray(pRes.data?.plans)) setPlans(pRes.data.plans);
+    if (pRes.ok && Array.isArray(pRes.data?.plans)) {
+      setPlans(pRes.data.plans);
+      setRazorpayKeyId((pRes.data as any)?.razorpayKeyId || null);
+    }
     if (uRes.ok && uRes.data?.estimate) {
       setEstimate(uRes.data.estimate);
       setInvoices(uRes.data.invoices || []);
@@ -40,6 +56,47 @@ export const BillingInrPage: React.FC = () => {
     const res = await dial247Api.saveIndiaBillingProfile({ legalName, gstin, stateCode, billingEmail });
     setToast(res.ok ? 'Saved GST billing profile.' : 'Could not save billing profile.');
     void load();
+  };
+
+  const handlePrintInvoice = async (invoiceId: string) => {
+    const resp = await fetch(`/api/v1/india-billing/invoices/${encodeURIComponent(invoiceId)}/html`, {
+      headers: {
+        'X-Staff-Key': getStaffApiKey(),
+        'X-Clinic-Id': getTenantId(),
+      },
+    });
+    if (!resp.ok) {
+      setToast('Unable to open printable GST invoice.');
+      return;
+    }
+    const html = await resp.text();
+    const w = window.open('', '_blank', 'noopener,noreferrer');
+    if (w) {
+      w.document.write(html);
+      w.document.close();
+    }
+  };
+
+  const handlePayRazorpay = async (inv: any) => {
+    if (!razorpayKeyId) {
+      setToast(`Sandbox order ${inv.razorpayOrderId}: configure RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET for live checkout.`);
+      return;
+    }
+    const loaded = await loadRazorpayCheckoutScript();
+    if (!loaded) {
+      setToast('Failed to load Razorpay Checkout.js.');
+      return;
+    }
+    const rzp = new (window as any).Razorpay({
+      key: razorpayKeyId,
+      amount: Math.round(inv.totalInr * 100),
+      currency: 'INR',
+      name: 'Dial247',
+      description: `Invoice ${inv.invoiceNumber}`,
+      order_id: inv.razorpayOrderId,
+      handler: () => setToast(`Payment submitted for ${inv.invoiceNumber}.`),
+    });
+    rzp.open();
   };
 
   const handleGenerateOrder = async () => {
@@ -192,7 +249,8 @@ export const BillingInrPage: React.FC = () => {
                   <th className="py-2 pr-4">Period</th>
                   <th className="py-2 pr-4">Total (INR)</th>
                   <th className="py-2 pr-4">Razorpay Order</th>
-                  <th className="py-2">Status</th>
+                  <th className="py-2 pr-4">Status</th>
+                  <th className="py-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -202,7 +260,25 @@ export const BillingInrPage: React.FC = () => {
                     <td className="py-2 pr-4 text-slate-300">{inv.periodMonth}</td>
                     <td className="py-2 pr-4 font-mono text-emerald-300">₹{inv.totalInr.toLocaleString('en-IN')}</td>
                     <td className="py-2 pr-4 font-mono text-slate-400">{inv.razorpayOrderId}</td>
-                    <td className="py-2 text-amber-300">{inv.status}</td>
+                    <td className="py-2 pr-4 text-amber-300">{inv.status}</td>
+                    <td className="py-2 text-right whitespace-nowrap space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => handlePrintInvoice(inv.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 hover:border-indigo-500"
+                      >
+                        <Printer className="h-3 w-3" /> GST PDF
+                      </button>
+                      {inv.status !== 'paid' && (
+                        <button
+                          type="button"
+                          onClick={() => handlePayRazorpay(inv)}
+                          className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                        >
+                          Pay ₹
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

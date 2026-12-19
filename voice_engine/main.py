@@ -9,10 +9,13 @@ Unifies:
 """
 
 import asyncio
+import base64
+import hashlib
 import hmac
 import json
 import logging
 import os
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -99,6 +102,36 @@ def _verify_internal_secret(header_val: Optional[str]) -> None:
         return
     if not header_val or not hmac.compare_digest(header_val.strip(), INTERNAL_SECRET):
         raise HTTPException(status_code=401, detail="Invalid internal service secret.")
+
+
+def verify_ws_ticket(ticket: str, tenant_id: Optional[str] = None, now_ts: Optional[int] = None) -> tuple[bool, Optional[str]]:
+    """
+    Verifies a short-lived HMAC-SHA256 browser ticket issued by backend POST /api/v1/cti/ws-ticket.
+    Returns (is_valid, ticket_tenant_id).
+    """
+    if not ticket or "." not in ticket:
+        return False, None
+    payload_b64, sig = ticket.split(".", 1)
+    if INTERNAL_SECRET:
+        expected = hmac.new(INTERNAL_SECRET.encode("utf-8"), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig.strip(), expected):
+            return False, None
+    elif STRICT_INTERNAL_AUTH:
+        return False, None
+
+    try:
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        exp = int(data.get("e", 0))
+        tk_tenant = str(data.get("t", "")).strip()
+        current = int(now_ts if now_ts is not None else time.time())
+        if not tk_tenant or exp < current:
+            return False, None
+        if tenant_id and tk_tenant != tenant_id:
+            return False, None
+        return True, tk_tenant
+    except Exception:
+        return False, None
 
 
 def _http_json_sync(url: str, method: str = "POST", payload: Optional[Dict[str, Any]] = None, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
@@ -442,6 +475,21 @@ async def telnyx_inbound_texml(request: Request) -> Response:
     await broadcast_cti_event({"type": "call.inbound_screen_pop", "data": line_state})
 
     ws_url = os.getenv("TELNYX_MEDIA_WS_URL", "").strip()
+    ivr_greeting = "Namaste! Welcome to Dial247. Press 1 for Sales, Press 2 for Support, or stay on the line for our AI assistant."
+    try:
+        hdrs = {"X-Dial247-Internal-Secret": INTERNAL_SECRET} if INTERNAL_SECRET else {}
+        ivr_res = await asyncio.to_thread(
+            _http_json_sync,
+            f"{BACKEND_URL}/api/v1/cti/ivr/internal?tenant_id={tenant_id}",
+            "GET",
+            None,
+            hdrs,
+        )
+        if ivr_res.get("ok") and ivr_res.get("data", {}).get("ivr", {}).get("greeting"):
+            ivr_greeting = str(ivr_res["data"]["ivr"]["greeting"]).replace("&", "and").replace("<", "").replace(">", "")
+    except Exception:
+        pass
+
     if ws_url:
         sep = "&" if "?" in ws_url else "?"
         token_qs = f"&amp;token={INTERNAL_SECRET}" if INTERNAL_SECRET else ""
@@ -449,7 +497,9 @@ async def telnyx_inbound_texml(request: Request) -> Response:
         texml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
             "<Response>"
-            "<Say>Namaste! Welcome to Dial247. This call may be recorded for quality. Connecting you to our AI assistant now.</Say>"
+            f'<Gather numDigits="1" timeout="5" action="/webhooks/telnyx/ivr-select?tenant_id={tenant_id}">'
+            f"<Say>{ivr_greeting}</Say>"
+            "</Gather>"
             f'<Connect><Stream url="{full_ws}" bidirectionalMode="rtp" /></Connect>'
             "</Response>"
         )
@@ -457,11 +507,75 @@ async def telnyx_inbound_texml(request: Request) -> Response:
         texml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
             "<Response>"
-            "<Say>Namaste! Welcome to Dial247 India Cloud Telephony. Please stay on the line for an assistant.</Say>"
+            f'<Gather numDigits="1" timeout="5" action="/webhooks/telnyx/ivr-select?tenant_id={tenant_id}">'
+            f"<Say>{ivr_greeting}</Say>"
+            "</Gather>"
+            "<Say>Please stay on the line for an assistant.</Say>"
             '<Pause length="2" />'
             "</Response>"
         )
     return Response(content=texml, media_type="application/xml")
+
+
+@app.post("/webhooks/telnyx/ivr-select")
+async def telnyx_ivr_select(request: Request) -> Response:
+    """Handles DTMF keypress from TeXML <Gather> and routes to ACD agent or AI stream."""
+    raw_body = await request.body()
+    ok, reason = verify_telnyx_webhook(request.headers, raw_body)
+    if not ok:
+        raise HTTPException(status_code=401, detail=reason)
+
+    form_or_json: Dict[str, Any] = {}
+    try:
+        form_or_json = dict(await request.form())
+    except Exception:
+        try:
+            form_or_json = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception:
+            form_or_json = {}
+
+    digit = str(form_or_json.get("Digits") or form_or_json.get("digit") or "0").strip()
+    tenant_id = str(request.query_params.get("tenant_id") or os.getenv("DEFAULT_TENANT_ID", "dial247-default"))
+
+    hdrs = {"Content-Type": "application/json"}
+    if INTERNAL_SECRET:
+        hdrs["X-Dial247-Internal-Secret"] = INTERNAL_SECRET
+    resolved = await asyncio.to_thread(
+        _http_json_sync,
+        f"{BACKEND_URL}/api/v1/cti/ivr/resolve",
+        "POST",
+        {"tenantId": tenant_id, "digit": digit},
+        hdrs,
+    )
+    agent = resolved.get("data", {}).get("assignedAgent") if resolved.get("ok") else None
+    if agent and agent.get("phone"):
+        target = clean_phone_e164(str(agent["phone"]))
+        texml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response>"
+            f"<Say>Connecting you to {agent.get('name', 'an advisor')}.</Say>"
+            f"<Dial>{target}</Dial>"
+            "</Response>"
+        )
+        return Response(content=texml, media_type="application/xml")
+
+    ws_url = os.getenv("TELNYX_MEDIA_WS_URL", "").strip()
+    if ws_url:
+        sep = "&" if "?" in ws_url else "?"
+        token_qs = f"&amp;token={INTERNAL_SECRET}" if INTERNAL_SECRET else ""
+        texml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response>"
+            "<Say>Connecting you to our AI assistant now.</Say>"
+            f'<Connect><Stream url="{ws_url}{sep}tenant_id={tenant_id}{token_qs}" bidirectionalMode="rtp" /></Connect>'
+            "</Response>"
+        )
+        return Response(content=texml, media_type="application/xml")
+
+    return Response(
+        content='<?xml version="1.0" encoding="UTF-8"?><Response><Say>Thank you for calling Dial247.</Say></Response>',
+        media_type="application/xml",
+    )
 
 
 @app.post("/webhooks/telnyx/call-control")
@@ -515,12 +629,22 @@ async def telnyx_call_control_webhook(request: Request) -> Dict[str, Any]:
 
 @app.websocket("/ws/cti")
 async def cti_websocket(websocket: WebSocket) -> None:
+    ticket = (websocket.query_params.get("ticket") or "").strip()
     token = (
         websocket.query_params.get("token")
         or websocket.headers.get("x-dial247-internal-secret")
         or ""
     ).strip()
-    if INTERNAL_SECRET:
+    requested_tenant = websocket.query_params.get("tenant_id") or None
+    authed_tenant = requested_tenant
+
+    if ticket:
+        ok, tk_tenant = verify_ws_ticket(ticket, tenant_id=requested_tenant)
+        if not ok:
+            await websocket.close(code=1008, reason="Invalid or expired WS ticket")
+            return
+        authed_tenant = tk_tenant
+    elif INTERNAL_SECRET:
         if not token or not hmac.compare_digest(token, INTERNAL_SECRET):
             await websocket.close(code=1008, reason="Unauthorized")
             return
@@ -528,7 +652,7 @@ async def cti_websocket(websocket: WebSocket) -> None:
         await websocket.close(code=1011, reason="Internal secret not configured")
         return
 
-    tenant_filter = websocket.query_params.get("tenant_id") or None
+    tenant_filter = authed_tenant
     await websocket.accept()
     cti_clients.append(websocket)
     try:

@@ -10,7 +10,7 @@
     "dev:backend": "tsx watch src/server.ts",
     "build:backend": "tsc",
     "build": "npm run build:backend",
-    "test:smoke": "node --test tests/phase1-smoke.test.cjs tests/phase2-voice-loop.test.cjs tests/phase3-auth.test.cjs tests/phase4-compliance-billing.test.cjs tests/phase5-6-scale.test.cjs",
+    "test:smoke": "node --test tests/phase1-smoke.test.cjs tests/phase2-voice-loop.test.cjs tests/phase3-auth.test.cjs tests/phase4-compliance-billing.test.cjs tests/phase5-6-scale.test.cjs tests/phase7-runtime-glue.test.cjs tests/phase9-hardening.test.cjs",
     "start": "node dist/server.js"
   },
   "keywords": [

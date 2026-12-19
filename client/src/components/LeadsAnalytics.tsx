@@ -10,9 +10,21 @@ interface LeadsAnalyticsProps {
 export const LeadsAnalytics: React.FC<LeadsAnalyticsProps> = ({ onCallLead }) => {
   const [logs, setLogs] = useState<CtiCallLog[]>([]);
   const [leads, setLeads] = useState<CrmLeadRecord[]>([]);
+  const [serverMetrics, setServerMetrics] = useState<{
+    totalCalls: number;
+    aiCalls: number;
+    avgDurationSec: number;
+    whatsappSent: number;
+    crmSyncSuccessRatePct: number;
+    dndSuppressedCount: number;
+    activeCampaigns: number;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
+    dial247Api.getOperationalMetrics().then((res) => {
+      if (res.ok && res.data?.metrics) setServerMetrics(res.data.metrics);
+    });
     dial247Api.listCallLogs().then((res) => {
       if (res.ok && Array.isArray(res.data?.logs)) setLogs(res.data.logs);
     });
@@ -21,12 +33,18 @@ export const LeadsAnalytics: React.FC<LeadsAnalyticsProps> = ({ onCallLead }) =>
     });
   }, []);
 
-  const totalCalls = logs.length;
-  const aiHandled = logs.filter((l) => l.agentMode === 'ai').length;
-  const waSent = logs.filter((l) => l.whatsappSent).length;
-  const crmSynced = logs.filter((l) => (l.crmSyncResults || []).some((r) => r.success)).length;
-  const estMinutes = Math.max(1, Math.round(logs.reduce((acc, l) => acc + (l.durationSec || 0), 0) / 60));
-  const estInrCost = estMinutes * 2.5;
+  const totalCalls = serverMetrics?.totalCalls ?? logs.length;
+  const aiCalls = serverMetrics?.aiCalls ?? logs.filter((l) => l.agentMode === 'ai').length;
+  const waSent = serverMetrics?.whatsappSent ?? logs.filter((l) => l.whatsappSent).length;
+  const crmRate =
+    serverMetrics?.crmSyncSuccessRatePct ??
+    (() => {
+      const synced = logs.filter((l) => (l.crmSyncResults || []).some((r) => r.success)).length;
+      return logs.length ? Math.round((synced / logs.length) * 100) : 100;
+    })();
+  const avgSec =
+    serverMetrics?.avgDurationSec ??
+    (logs.length ? Math.round(logs.reduce((acc, l) => acc + (l.durationSec || 0), 0) / logs.length) : 0);
 
   const handleQuickWhatsApp = async (lead: CrmLeadRecord) => {
     const res = await dial247Api.sendWhatsAppFollowup({
@@ -39,17 +57,18 @@ export const LeadsAnalytics: React.FC<LeadsAnalyticsProps> = ({ onCallLead }) =>
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-6">
         {[
           { label: 'Total Calls', value: String(totalCalls) },
-          { label: 'AI Handled', value: totalCalls ? `${Math.round((aiHandled / totalCalls) * 100)}%` : '0%' },
-          { label: 'WhatsApp Follow-ups', value: String(waSent) },
-          { label: 'CRM Synced', value: String(crmSynced) },
-          { label: 'Est. Telephony Cost', value: `₹${estInrCost.toFixed(0)}` },
+          { label: 'AI Handled', value: totalCalls ? `${Math.round((aiCalls / totalCalls) * 100)}%` : '0%' },
+          { label: 'Avg Duration', value: `${avgSec}s` },
+          { label: 'WhatsApp Sent', value: String(waSent) },
+          { label: 'CRM Sync Rate', value: `${crmRate}%` },
+          { label: 'DND Blocked / Camp.', value: `${serverMetrics?.dndSuppressedCount ?? 0} / ${serverMetrics?.activeCampaigns ?? 0}` },
         ].map((kpi) => (
           <div key={kpi.label} className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-            <div className="text-xs text-slate-400">{kpi.label}</div>
-            <div className="mt-1 text-xl font-bold text-white">{kpi.value}</div>
+            <div className="text-[11px] text-slate-400">{kpi.label}</div>
+            <div className="mt-1 text-lg font-bold text-white">{kpi.value}</div>
           </div>
         ))}
       </div>
@@ -69,7 +88,7 @@ export const LeadsAnalytics: React.FC<LeadsAnalyticsProps> = ({ onCallLead }) =>
 
         {leads.length === 0 ? (
           <p className="text-xs text-slate-400">
-            No CRM leads returned yet. Authenticate with Staff API Key or complete an AI call to auto-capture leads.
+            No CRM leads returned yet. Complete an AI call to auto-capture qualified leads.
           </p>
         ) : (
           <div className="overflow-x-auto">

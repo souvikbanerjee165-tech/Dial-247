@@ -92,33 +92,47 @@ export const DialerConsole: React.FC<DialerConsoleProps> = ({
 
   useEffect(() => {
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(VOICE_WS_URL);
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => setWsConnected(false);
-      ws.onerror = () => setWsConnected(false);
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === 'cti.connected' && Array.isArray(msg.active_lines)) {
-            setActiveLines(msg.active_lines);
-          } else if (msg.type === 'call.started' || msg.type === 'call.inbound_screen_pop' || msg.type === 'call.transferred') {
-            if (msg.data) {
-              setActiveLines((prev) => [msg.data, ...prev.filter((l) => l.call_id !== msg.data.call_id)]);
+    let cancelled = false;
+
+    const connectWs = async () => {
+      let targetUrl = VOICE_WS_URL;
+      const ticketRes = await dial247Api.getWsTicket();
+      if (cancelled) return;
+      if (ticketRes.ok && ticketRes.data?.wsUrl) {
+        targetUrl = ticketRes.data.wsUrl;
+      }
+
+      try {
+        ws = new WebSocket(targetUrl);
+        ws.onopen = () => setWsConnected(true);
+        ws.onclose = () => setWsConnected(false);
+        ws.onerror = () => setWsConnected(false);
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'cti.connected' && Array.isArray(msg.active_lines)) {
+              setActiveLines(msg.active_lines);
+            } else if (msg.type === 'call.started' || msg.type === 'call.inbound_screen_pop' || msg.type === 'call.transferred') {
+              if (msg.data) {
+                setActiveLines((prev) => [msg.data, ...prev.filter((l) => l.call_id !== msg.data.call_id)]);
+              }
+            } else if (msg.type === 'call.ended' && msg.data) {
+              setActiveLines((prev) => prev.filter((l) => l.call_id !== msg.data.call_id));
+              void loadLogs();
+              onRefreshLogs?.();
             }
-          } else if (msg.type === 'call.ended' && msg.data) {
-            setActiveLines((prev) => prev.filter((l) => l.call_id !== msg.data.call_id));
-            void loadLogs();
-            onRefreshLogs?.();
+          } catch {
+            // ignore malformed event
           }
-        } catch {
-          // ignore malformed event
-        }
-      };
-    } catch {
-      setWsConnected(false);
-    }
+        };
+      } catch {
+        setWsConnected(false);
+      }
+    };
+
+    void connectWs();
     return () => {
+      cancelled = true;
       ws?.close();
     };
   }, []);

@@ -61,6 +61,7 @@ export function App() {
   const [playbooks, setPlaybooks] = useState<AgentPlaybook[]>([]);
   const [traiOpen, setTraiOpen] = useState(true);
   const [backendLabel, setBackendLabel] = useState('Connecting...');
+  const [oauthNotice, setOauthNotice] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<{ phone?: string; name?: string }>({});
 
   const loadWorkspaceData = async () => {
@@ -81,8 +82,18 @@ export function App() {
   };
 
   useEffect(() => {
-    if (user) {
-      void loadWorkspaceData();
+    if (!user) return;
+    void loadWorkspaceData();
+
+    // Handle Zoho OAuth callback redirect (/oauth/zoho/callback?code=...)
+    const params = new URLSearchParams(window.location.search);
+    const zohoCode = params.get('code');
+    if (zohoCode && window.location.pathname.includes('zoho')) {
+      dial247Api.exchangeZohoOAuthCode(zohoCode).then((res) => {
+        setOauthNotice(res.ok ? res.data?.message || 'Zoho CRM connected!' : res.data?.message || 'Zoho OAuth failed.');
+        setActiveTab('integrations');
+        window.history.replaceState({}, '', '/');
+      });
     }
   }, [user]);
 
@@ -193,6 +204,11 @@ export function App() {
         </aside>
 
         <main className="min-w-0 flex-1">
+          {oauthNotice && (
+            <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+              {oauthNotice}
+            </div>
+          )}
           {showOnboarding ? (
             <OnboardingWizard
               onComplete={() => {

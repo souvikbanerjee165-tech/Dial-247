@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Headphones, Mic, MicOff, Pause, Play } from 'lucide-react';
 import { dial247Api } from '../services/api';
 
@@ -9,6 +9,7 @@ interface WebRtcSoftphoneProps {
 const DTMF_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
 
 export const WebRtcSoftphone: React.FC<WebRtcSoftphoneProps> = ({ activeCallId }) => {
+  const streamRef = useRef<MediaStream | null>(null);
   const [micReady, setMicReady] = useState(false);
   const [muted, setMuted] = useState(false);
   const [onHold, setOnHold] = useState(false);
@@ -16,16 +17,46 @@ export const WebRtcSoftphone: React.FC<WebRtcSoftphoneProps> = ({ activeCallId }
   const [digits, setDigits] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    return () => {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
   const checkMic = async () => {
     try {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((t) => t.stop());
+      streamRef.current = stream;
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = !muted && !onHold;
+      });
       setMicReady(true);
-      setNotice('Browser microphone ready for WebRTC softphone.');
+      setNotice('Browser microphone live & ready for WebRTC audio tracks.');
     } catch {
       setMicReady(false);
       setNotice('Microphone permission unavailable (allow mic access for live audio).');
     }
+  };
+
+  const toggleMute = () => {
+    setMuted((prev) => {
+      const next = !prev;
+      streamRef.current?.getAudioTracks().forEach((t) => {
+        t.enabled = !next && !onHold;
+      });
+      return next;
+    });
+  };
+
+  const toggleHold = () => {
+    setOnHold((prev) => {
+      const next = !prev;
+      streamRef.current?.getAudioTracks().forEach((t) => {
+        t.enabled = !muted && !next;
+      });
+      return next;
+    });
   };
 
   const applySupervisor = async (mode: 'listen' | 'whisper' | 'barge') => {
@@ -52,14 +83,14 @@ export const WebRtcSoftphone: React.FC<WebRtcSoftphoneProps> = ({ activeCallId }
             micReady ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
           }`}
         >
-          {micReady ? 'Mic Ready' : 'Test Mic'}
+          {micReady ? 'Mic Live' : 'Enable Mic'}
         </button>
       </div>
 
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
-          onClick={() => setMuted((v) => !v)}
+          onClick={toggleMute}
           className={`inline-flex items-center justify-center gap-1.5 rounded-xl border py-1.5 text-xs ${
             muted ? 'border-rose-500/40 bg-rose-500/10 text-rose-200' : 'border-slate-700 bg-slate-950 text-slate-200'
           }`}
@@ -69,7 +100,7 @@ export const WebRtcSoftphone: React.FC<WebRtcSoftphoneProps> = ({ activeCallId }
         </button>
         <button
           type="button"
-          onClick={() => setOnHold((v) => !v)}
+          onClick={toggleHold}
           className={`inline-flex items-center justify-center gap-1.5 rounded-xl border py-1.5 text-xs ${
             onHold ? 'border-amber-500/40 bg-amber-500/10 text-amber-200' : 'border-slate-700 bg-slate-950 text-slate-200'
           }`}

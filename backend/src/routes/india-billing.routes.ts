@@ -20,7 +20,22 @@ function resolveTenant(res: Response): string | null {
 }
 
 router.get('/plans', (_req: Request, res: Response) => {
-  res.json({ success: true, currency: 'INR', gstRatePct: 18, plans: indiaBillingService.listPlans() });
+  res.json({
+    success: true,
+    currency: 'INR',
+    gstRatePct: 18,
+    razorpayKeyId: (process.env.RAZORPAY_KEY_ID || '').trim() || null,
+    plans: indiaBillingService.listPlans(),
+  });
+});
+
+router.get('/invoices/:invoiceId/html', (req: Request, res: Response) => {
+  const tenantId = resolveTenant(res);
+  if (!tenantId) return;
+  const html = indiaBillingService.renderInvoiceHtml(tenantId, String(req.params.invoiceId));
+  if (!html) return res.status(404).json({ success: false, message: 'Invoice not found.' });
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(html);
 });
 
 router.get('/usage', async (req: Request, res: Response) => {

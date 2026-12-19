@@ -1,6 +1,39 @@
 import { JsonCollection } from '../storage/json-store.js';
+import { supabase } from '../../config/supabase.js';
+import { config } from '../../config/env.js';
 import { dndSuppressionService } from './dnd-suppression.service.js';
 import { AgentPlaybook, ctiStoreService } from './cti-store.service.js';
+
+function isSupabaseReady(): boolean {
+  return Boolean(
+    config.supabase.url &&
+      !config.supabase.url.includes('your-project-ref') &&
+      config.supabase.serviceRoleKey &&
+      !config.supabase.serviceRoleKey.includes('your_supabase')
+  );
+}
+
+function syncCampaignToSupabase(campaign: DialCampaign): void {
+  if (!isSupabaseReady()) return;
+  void supabase
+    .from('dial_campaigns')
+    .upsert({
+      id: campaign.id,
+      tenant_id: campaign.tenantId,
+      name: campaign.name,
+      playbook_id: campaign.playbookId || null,
+      agent_mode: campaign.agentMode,
+      concurrency: campaign.concurrency,
+      max_retries: campaign.maxRetries,
+      retry_delay_min: campaign.retryDelayMin,
+      is_transactional: campaign.isTransactional,
+      status: campaign.status,
+      leads: campaign.leads,
+      created_at: campaign.createdAt,
+      updated_at: campaign.updatedAt,
+    })
+    .then(() => undefined, () => undefined);
+}
 
 export type CampaignLeadStatus =
   | 'queued'
@@ -63,6 +96,10 @@ class CampaignDialerService {
     return this.campaigns
       .filter((c) => c.tenantId === tenantId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public listAllRunningCampaigns(): DialCampaign[] {
+    return this.campaigns.filter((c) => c.status === 'running');
   }
 
   public getCampaign(tenantId: string, id: string): DialCampaign | null {
@@ -133,6 +170,7 @@ class CampaignDialerService {
     };
 
     this.campaigns.set(campaign);
+    syncCampaignToSupabase(campaign);
     return { campaign, dndSkipped, duplicatesRemoved };
   }
 
@@ -141,6 +179,7 @@ class CampaignDialerService {
     if (!c) return null;
     const updated: DialCampaign = { ...c, status, updatedAt: new Date().toISOString() };
     this.campaigns.set(updated);
+    syncCampaignToSupabase(updated);
     return updated;
   }
 
@@ -203,6 +242,7 @@ class CampaignDialerService {
     }
     c.updatedAt = new Date().toISOString();
     this.campaigns.set(c);
+    syncCampaignToSupabase(c);
     return { campaign: c, dispatched };
   }
 }

@@ -1,4 +1,32 @@
 import { JsonCollection } from '../storage/json-store.js';
+import { supabase } from '../../config/supabase.js';
+import { config } from '../../config/env.js';
+
+function syncIvrToSupabase(cfg: IvrAndQueueConfig): void {
+  if (
+    !config.supabase.url ||
+    config.supabase.url.includes('your-project-ref') ||
+    !config.supabase.serviceRoleKey ||
+    config.supabase.serviceRoleKey.includes('your_supabase')
+  ) {
+    return;
+  }
+  void supabase
+    .from('ivr_queue_configs')
+    .upsert({
+      id: cfg.id,
+      tenant_id: cfg.tenantId,
+      business_hours_start_ist: cfg.businessHoursStartIst,
+      business_hours_end_ist: cfg.businessHoursEndIst,
+      greeting: cfg.greeting,
+      after_hours_greeting: cfg.afterHoursGreeting,
+      options: cfg.options,
+      agents: cfg.agents,
+      next_agent_cursor: cfg.nextAgentCursor,
+      updated_at: cfg.updatedAt,
+    })
+    .then(() => undefined, () => undefined);
+}
 
 export interface IvrMenuOption {
   digit: string; // '1'..'9', '0'
@@ -70,6 +98,7 @@ class IvrRoutingService {
       updatedAt: new Date().toISOString(),
     };
     this.configs.set(updated);
+    syncIvrToSupabase(updated);
     return updated;
   }
 
@@ -89,6 +118,7 @@ class IvrRoutingService {
     };
     cfg.updatedAt = new Date().toISOString();
     this.configs.set(cfg);
+    syncIvrToSupabase(cfg);
     return selected;
   }
 

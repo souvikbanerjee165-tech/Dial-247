@@ -395,4 +395,17 @@ export const dial247Api = {
 
   getOperationalMetrics: () =>
     apiFetch<{ success: boolean; metrics: any }>('/api/v1/cti/metrics'),
+
+  // --- Phase 7: Short-lived WS Ticket & Zoho OAuth Callback ---
+  getWsTicket: () =>
+    apiFetch<{ success: boolean; ticket: string; wsUrl: string; expiresAt: number }>(
+      '/api/v1/cti/ws-ticket',
+      { method: 'POST' }
+    ),
+
+  exchangeZohoOAuthCode: (code: string, redirectUri?: string) =>
+    apiFetch<{ success: boolean; message: string }>('/api/v1/integrations/zoho/oauth/callback', {
+      method: 'POST',
+      body: JSON.stringify({ code, redirectUri: redirectUri || `${window.location.origin}/oauth/zoho/callback` }),
+    }),
 };

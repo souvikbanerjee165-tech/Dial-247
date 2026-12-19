@@ -1,4 +1,5 @@
 import { WhatsAppService } from '../whatsapp/whatsapp.service.js';
+import { dltSmsService } from '../messaging/dlt-sms.service.js';
 import { crmService } from '../crm/crm.service.js';
 import { crmConnectorsService } from '../integrations/crm-connectors.service.js';
 import { CtiCallLog, ctiStoreService } from './cti-store.service.js';
@@ -70,14 +71,21 @@ export async function sendWhatsAppFollowup(
       return { sent: true, channel: 'whatsapp_cloud', renderedMessage };
     }
 
-    // 3. If WhatsApp unavailable and DLT template metadata exists, return DLT SMS fallback metadata
+    // 3. If WhatsApp unavailable and DLT template metadata exists, dispatch via Indian DLT SMS gateway
     if (dltMeta?.entityId && dltMeta?.templateId) {
+      const smsRes = await dltSmsService.sendDltSms({
+        toPhone: phone,
+        message: renderedMessage,
+        entityId: dltMeta.entityId,
+        header: dltMeta.header,
+        templateId: dltMeta.templateId,
+      });
       return {
-        sent: false,
+        sent: smsRes.sent,
         channel: 'dlt_sms_queued',
         renderedMessage,
         dltMeta,
-        error: res.error || 'WhatsApp unavailable; prepared DLT-tagged SMS fallback payload.',
+        error: smsRes.error,
       };
     }
 

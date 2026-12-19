@@ -1,6 +1,62 @@
 import crypto from 'node:crypto';
 import { JsonCollection } from '../storage/json-store.js';
+import { supabase } from '../../config/supabase.js';
+import { config } from '../../config/env.js';
 import { ctiStoreService } from '../cti/cti-store.service.js';
+
+function isSupabaseReady(): boolean {
+  return Boolean(
+    config.supabase.url &&
+      !config.supabase.url.includes('your-project-ref') &&
+      config.supabase.serviceRoleKey &&
+      !config.supabase.serviceRoleKey.includes('your_supabase')
+  );
+}
+
+function syncProfileToSupabase(profile: IndiaBillingProfile): void {
+  if (!isSupabaseReady()) return;
+  void supabase
+    .from('india_billing_profiles')
+    .upsert({
+      id: profile.id,
+      tenant_id: profile.tenantId,
+      plan_id: profile.planId,
+      legal_name: profile.legalName,
+      gstin: profile.gstin,
+      state_code: profile.stateCode,
+      billing_email: profile.billingEmail,
+      updated_at: profile.updatedAt,
+    })
+    .then(() => undefined, () => undefined);
+}
+
+function syncInvoiceToSupabase(inv: IndiaGstInvoice): void {
+  if (!isSupabaseReady()) return;
+  void supabase
+    .from('india_invoices')
+    .upsert({
+      id: inv.id,
+      tenant_id: inv.tenantId,
+      invoice_number: inv.invoiceNumber,
+      period_month: inv.periodMonth,
+      plan_id: inv.planId,
+      base_amount_inr: inv.baseAmountInr,
+      used_minutes: inv.usedMinutes,
+      included_minutes: inv.includedMinutes,
+      overage_minutes: inv.overageMinutes,
+      overage_amount_inr: inv.overageAmountInr,
+      subtotal_inr: inv.subtotalInr,
+      gst_rate_pct: inv.gstRatePct,
+      cgst_inr: inv.cgstInr,
+      sgst_inr: inv.sgstInr,
+      igst_inr: inv.igstInr,
+      total_inr: inv.totalInr,
+      razorpay_order_id: inv.razorpayOrderId || null,
+      status: inv.status,
+      created_at: inv.createdAt,
+    })
+    .then(() => undefined, () => undefined);
+}
 
 export type IndiaPlanId = 'starter' | 'growth' | 'scale';
 
@@ -153,6 +209,7 @@ class IndiaBillingService {
       updatedAt: new Date().toISOString(),
     };
     this.profiles.set(updated);
+    syncProfileToSupabase(updated);
     return updated;
   }
 
@@ -242,7 +299,71 @@ class IndiaBillingService {
       createdAt: new Date().toISOString(),
     };
     this.invoices.set(invoice);
+    syncInvoiceToSupabase(invoice);
     return invoice;
+  }
+
+  public getInvoice(tenantId: string, invoiceId: string): IndiaGstInvoice | null {
+    const inv = this.invoices.get(invoiceId);
+    if (!inv || inv.tenantId !== tenantId) return null;
+    return inv;
+  }
+
+  public renderInvoiceHtml(tenantId: string, invoiceId: string): string | null {
+    const inv = this.getInvoice(tenantId, invoiceId);
+    if (!inv) return null;
+    const profile = this.getProfile(tenantId);
+    const esc = (s: string) =>
+      String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Tax Invoice ${esc(inv.invoiceNumber)}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 32px auto; color: #0f172a; padding: 0 16px; }
+    .head { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+    th, td { border-bottom: 1px solid #e2e8f0; padding: 10px 8px; text-align: left; font-size: 13px; }
+    .right { text-align: right; }
+    .total { font-weight: 700; font-size: 16px; }
+    @media print { .no-print { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div>
+      <h1 style="margin:0;font-size:22px;">Dial247 Tax Invoice</h1>
+      <p style="margin:4px 0;font-size:12px;color:#475569;">SAC 998314 — Cloud Telephony &amp; AI SaaS Services</p>
+    </div>
+    <div class="right" style="font-size:12px;">
+      <div><strong>${esc(inv.invoiceNumber)}</strong></div>
+      <div>Period: ${esc(inv.periodMonth)}</div>
+      <div>Status: ${esc(inv.status.toUpperCase())}</div>
+    </div>
+  </div>
+  <p style="font-size:13px;margin-top:16px;">
+    <strong>Bill To:</strong> ${esc(profile.legalName || tenantId)}<br />
+    <strong>GSTIN:</strong> ${esc(profile.gstin || 'Unregistered')} | <strong>State Code:</strong> ${esc(profile.stateCode)}<br />
+    <strong>Razorpay Order:</strong> ${esc(inv.razorpayOrderId || 'N/A')}
+  </p>
+  <table>
+    <thead><tr><th>Description</th><th class="right">Qty</th><th class="right">Amount (INR)</th></tr></thead>
+    <tbody>
+      <tr><td>Dial247 ${esc(inv.planId.toUpperCase())} Plan (${inv.includedMinutes} mins included)</td><td class="right">1</td><td class="right">₹${inv.baseAmountInr.toFixed(2)}</td></tr>
+      <tr><td>AI Voice Overage Minutes (${inv.usedMinutes} used)</td><td class="right">${inv.overageMinutes}</td><td class="right">₹${inv.overageAmountInr.toFixed(2)}</td></tr>
+      <tr><td>Subtotal</td><td></td><td class="right">₹${inv.subtotalInr.toFixed(2)}</td></tr>
+      ${inv.igstInr > 0
+        ? `<tr><td>IGST (${inv.gstRatePct}%)</td><td></td><td class="right">₹${inv.igstInr.toFixed(2)}</td></tr>`
+        : `<tr><td>CGST (9%)</td><td></td><td class="right">₹${inv.cgstInr.toFixed(2)}</td></tr>
+           <tr><td>SGST (9%)</td><td></td><td class="right">₹${inv.sgstInr.toFixed(2)}</td></tr>`}
+      <tr class="total"><td>Total Payable</td><td></td><td class="right">₹${inv.totalInr.toFixed(2)}</td></tr>
+    </tbody>
+  </table>
+  <button class="no-print" onclick="window.print()" style="margin-top:20px;padding:8px 16px;cursor:pointer;">Print / Save as PDF</button>
+</body>
+</html>`;
   }
 
   public listInvoices(tenantId: string): IndiaGstInvoice[] {
@@ -260,6 +381,7 @@ class IndiaBillingService {
     if (!match) return { ok: false, error: 'Invoice not found for orderId.' };
     const updated: IndiaGstInvoice = { ...match, status: 'paid' };
     this.invoices.set(updated);
+    syncInvoiceToSupabase(updated);
     return { ok: true, invoice: updated };
   }
 }
