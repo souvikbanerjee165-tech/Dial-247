@@ -1,0 +1,69 @@
+services:
+  backend:
+    build: ./backend
+    env_file:
+      - ./backend/.env
+    environment:
+      PORT: "4000"
+      VOICE_ENGINE_URL: http://voice_engine:8000
+    ports:
+      - "4000:4000"
+    volumes:
+      - backend_data:/app/data
+    depends_on:
+      - voice_engine
+    restart: unless-stopped
+
+  voice_engine:
+    build: ./voice_engine
+    env_file:
+      - ./voice_engine/.env
+    environment:
+      BACKEND_URL: http://backend:4000
+      ALLOWED_ORIGINS: http://localhost:5173,http://localhost:4000,http://localhost
+    ports:
+      - "8000:8000"
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+    restart: unless-stopped
+
+  pipecat:
+    build: ./voice_engine
+    env_file:
+      - ./voice_engine/.env
+    environment:
+      BACKEND_URL: http://backend:4000
+      PIPECAT_PORT: "8765"
+      ALLOWED_ORIGINS: http://localhost:5173,http://localhost:4000,http://localhost
+    ports:
+      - "8765:8765"
+    command: ["uvicorn", "pipecat_voice_server:app", "--host", "0.0.0.0", "--port", "8765"]
+    restart: unless-stopped
+
+  client:
+    build: ./client
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - backend
+      - voice_engine
+      - pipecat
+      - client
+    restart: unless-stopped
+
+volumes:
+  backend_data:
+  caddy_data:
+  caddy_config:

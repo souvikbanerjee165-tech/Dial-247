@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+**/node_modules/
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Build outputs
+dist/
+**/dist/
+build/
+
+# Environment & secrets (NEVER commit)
+.env
+**/.env
+!.env.example
+!**/.env.example
+*.pem
+*.key
+vertex-key.json
+.secrets.json
+
+# Runtime data & local databases
+data/
+**/data/
+*.db
+*.db-shm
+*.db-wal
+recordings/
+output/
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
+.vercel/

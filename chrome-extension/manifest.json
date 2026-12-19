@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Dial247 CTI — Click-to-Call & Screen Pop",
+  "version": "1.0.0",
+  "description": "India AI Cloud Telephony click-to-call, live CTI drawer, and instant WhatsApp follow-up inside Zoho CRM, LeadSquared, Salesforce, HubSpot, and any web page.",
+  "permissions": ["storage", "contextMenus"],
+  "host_permissions": ["http://localhost:4000/*", "http://127.0.0.1:4000/*", "<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Dial247 CTI"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

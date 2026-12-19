@@ -1,0 +1,21 @@
+# Replace :80 with your domain (e.g. app.dial247.in) for automatic HTTPS/WSS.
+:80 {
+	handle /api/* {
+		reverse_proxy backend:4000
+	}
+	handle /health {
+		reverse_proxy backend:4000
+	}
+	handle /webhooks/telnyx/* {
+		reverse_proxy voice_engine:8000
+	}
+	handle /ws/cti {
+		reverse_proxy voice_engine:8000
+	}
+	handle /ws {
+		reverse_proxy pipecat:8765
+	}
+	handle {
+		reverse_proxy client:80
+	}
+}
